@@ -10,7 +10,7 @@ import {
 import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
-import { reportLovableError } from "../lib/lovable-error-reporting";
+import { reportApplicationError } from "../lib/error-reporting";
 
 function NotFoundComponent() {
   return (
@@ -38,7 +38,7 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
   console.error(error);
   const router = useRouter();
   useEffect(() => {
-    reportLovableError(error, { boundary: "tanstack_root_error_component" });
+    reportApplicationError(error, { boundary: "tanstack_root_error_component" });
   }, [error]);
 
   return (
@@ -90,12 +90,21 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         content:
           "Personalized AI tutor that turns every question into a beautifully animated lesson video.",
       },
+      { property: "og:url", content: "https://explainai.app/" },
+      { property: "og:image", content: "/explainai-og.svg" },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
+      { name: "twitter:title", content: "ExplainAI — Every question deserves its own teacher" },
+      {
+        name: "twitter:description",
+        content:
+          "Ask any question and get a personalized AI-generated lesson with clear, step-by-step explanations.",
+      },
+      { name: "twitter:image", content: "/explainai-og.svg" },
     ],
     links: [
       { rel: "stylesheet", href: appCss },
-      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "icon", href: "/favicon.svg?v=2", type: "image/svg+xml" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {

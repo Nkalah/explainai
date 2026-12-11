@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630">
+  <rect width="1200" height="630" fill="#f8f7ff" />
+  <circle cx="1050" cy="90" r="240" fill="#e9e6ff" />
+  <circle cx="160" cy="610" r="260" fill="#f6d77d" opacity=".35" />
+  <rect x="96" y="118" width="104" height="104" rx="26" fill="#6254d9" />
+  <path
+    d="M124 143h20c19 0 31 11 31 27s-12 27-31 27h-20v-54Zm18 42c11 0 17-5 17-15s-6-15-17-15h-4v30h4Z"
+    fill="#fff"
+  />
+  <path d="M190 132v15m-7.5-7.5h15" stroke="#f6d77d" stroke-linecap="round" stroke-width="4" />
+  <text
+    x="96"
+    y="338"
+    fill="#19182b"
+    font-family="Inter, Arial, sans-serif"
+    font-size="76"
+    font-weight="700"
+  >
+    ExplainAI
+  </text>
+  <text x="100" y="414" fill="#48465e" font-family="Inter, Arial, sans-serif" font-size="36">
+    Every question deserves its own teacher.
+  </text>
+  <text x="100" y="480" fill="#6254d9" font-family="Inter, Arial, sans-serif" font-size="25">
+    Personalized AI lessons, made just for you.
+  </text>
+</svg>
