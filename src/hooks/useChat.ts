@@ -365,6 +365,16 @@ export function useChat(options: UseChatOptions = {}) {
 
       try {
         const result = await generateAnswer(question, referenceAnswer, conversationContext);
+        if (result.fallbackToText) {
+          updateTurn(turnId, {
+            lesson: null,
+            loadingLesson: false,
+            lessonError: null,
+            lessonErrorKind: null,
+          });
+          completedLessonRequests.current.add(turnId);
+          return;
+        }
         if (result.error) {
           console.error("Lesson generation API failed:", result.error);
           throw new Error(result.error);

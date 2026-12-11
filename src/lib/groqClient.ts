@@ -19,6 +19,11 @@ export type GroqJsonResult = {
   };
 };
 
+export type GroqJsonRequestOptions = {
+  temperature?: number;
+  maxTokens?: number;
+};
+
 export class GroqJsonValidationError extends Error {
   constructor(public readonly failedGeneration?: string) {
     super("Groq rejected the generated response as invalid JSON.");
@@ -49,9 +54,9 @@ function extractRetryAfterMs(headers: Headers, errorBody: string): number {
 
 export async function callGroqJson(
   messages: GroqMessage[],
-  retryCount = 0,
+  requestOptions: GroqJsonRequestOptions = {},
 ): Promise<GroqJsonResult> {
-  return callGroq(messages, { jsonMode: true, retryCount });
+  return callGroq(messages, { jsonMode: true, retryCount: 0, ...requestOptions });
 }
 
 export async function callGroqText(
@@ -65,6 +70,8 @@ export async function callGroqText(
 interface CallGroqOptions {
   jsonMode: boolean;
   retryCount: number;
+  temperature?: number;
+  maxTokens?: number;
 }
 
 async function callGroq(
@@ -81,6 +88,8 @@ async function callGroq(
     body: JSON.stringify({
       model: "openai/gpt-oss-120b",
       ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
+      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+      ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
       messages,
     }),
   });
@@ -147,10 +156,8 @@ async function callGroq(
   }
 
   if (options.jsonMode) {
-    let data: Record<string, unknown> | null = null;
-    try {
-      data = JSON.parse(raw);
-    } catch {
+    const data = parseJsonResponse(raw);
+    if (!data && process.env.NODE_ENV !== "production") {
       console.error("Failed to parse Groq JSON response:", raw);
     }
     return { data, raw, usage: json.usage };
@@ -161,4 +168,76 @@ async function callGroq(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseJsonResponse(raw: string): Record<string, unknown> | null {
+  let candidate = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  const firstBrace = candidate.indexOf("{");
+  const lastBrace = candidate.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace >= firstBrace) {
+    candidate = candidate.slice(firstBrace, lastBrace + 1);
+  }
+
+  const repaired = repairUnescapedBackslashes(candidate);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    try {
+      parsed = JSON.parse(repaired);
+    } catch {
+      return null;
+    }
+  }
+
+  if (repaired !== candidate) {
+    try {
+      parsed = JSON.parse(repaired);
+    } catch {
+      // Keep the original parse when repairing would make an otherwise valid response invalid.
+    }
+  }
+
+  return isRecord(parsed) ? parsed : null;
+}
+
+function repairUnescapedBackslashes(text: string): string {
+  let repaired = "";
+  for (let index = 0; index < text.length; index++) {
+    if (text[index] !== "\\") {
+      repaired += text[index];
+      continue;
+    }
+
+    const next = text[index + 1];
+    if (!next) {
+      repaired += "\\\\";
+      continue;
+    }
+
+    if (next === "u" && /^[\da-f]{4}$/i.test(text.slice(index + 2, index + 6))) {
+      repaired += text.slice(index, index + 6);
+      index += 5;
+      continue;
+    }
+
+    if (
+      next === '"' ||
+      next === "\\" ||
+      next === "/" ||
+      (["b", "f", "n", "r", "t"].includes(next) && !/[a-z]/i.test(text[index + 2] ?? ""))
+    ) {
+      repaired += `\\${next}`;
+      index++;
+      continue;
+    }
+
+    repaired += "\\\\";
+  }
+
+  return repaired;
 }

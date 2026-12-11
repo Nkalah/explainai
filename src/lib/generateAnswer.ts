@@ -4,7 +4,7 @@ import solverPrompt from "../../prompts/question_solver_prompt.txt?raw";
 import verifierPrompt from "../../prompts/solution_verifier_prompt.txt?raw";
 import lessonPlanPrompt from "../../prompts/lesson_plan_prompt.txt?raw";
 import lessonVerifierPrompt from "../../prompts/lesson_verifier_prompt.txt?raw";
-import { callGroqJson, callGroqText } from "./groqClient";
+import { callGroqJson, GroqJsonValidationError } from "./groqClient";
 import { GroqRateLimitError } from "./groqRateLimitError";
 import {
   parseLesson,
@@ -19,6 +19,7 @@ export type AnswerResult = {
   answer: string;
   sources: { title: string; url: string }[];
   error?: string;
+  fallbackToText?: boolean;
 };
 
 const AnswerInputSchema = z.object({
@@ -93,6 +94,13 @@ class SolutionValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "SolutionValidationError";
+  }
+}
+
+class LessonOutputValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LessonOutputValidationError";
   }
 }
 
@@ -299,34 +307,54 @@ async function generateLessonJson(
   try {
     let renderingIssues: string[] = [];
     for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await callGroqText([
-        { role: "system", content: systemPrompt },
-        {
-          role: "user",
-          content: buildLessonPrompt(
-            question,
-            solution,
-            plan,
-            renderingIssues,
-            conversationContext,
-          ),
-        },
-      ]);
-      if (isDev) {
-        console.info("[lesson-generation] renderer response before validation", {
-          question,
-          rawModelResponse: response.text,
-        });
+      let response;
+      try {
+        response = await callGroqJson(
+          [
+            { role: "system", content: systemPrompt },
+            {
+              role: "user",
+              content: buildLessonPrompt(
+                question,
+                solution,
+                plan,
+                renderingIssues,
+                conversationContext,
+              ),
+            },
+          ],
+          { temperature: 0.2, maxTokens: 16384 },
+        );
+      } catch (error) {
+        if (!(error instanceof GroqJsonValidationError)) throw error;
+        if (isDev) {
+          console.error("[lesson-generation] renderer returned invalid JSON", {
+            rawModelResponse: error.failedGeneration,
+          });
+        }
+        renderingIssues = [
+          "The previous renderer response was invalid JSON. Return one valid JSON object. Escape every LaTeX backslash, encode line breaks and quotes inside strings, omit trailing commas, and preserve the required lesson schema and plan references.",
+        ];
+        if (attempt === 1) throw new LessonOutputValidationError(error.message);
+        continue;
       }
+
       let lesson;
       try {
-        lesson = parseLesson(response.text, question, solution, plan);
+        if (!response.data) throw new Error("The response contained invalid JSON.");
+        lesson = parseLesson(JSON.stringify(response.data), question, solution, plan);
       } catch (error) {
         const message = error instanceof Error ? error.message : "The lesson response was invalid.";
+        if (isDev) {
+          console.error("[lesson-generation] renderer response failed parsing or validation", {
+            error,
+            rawModelResponse: response.raw,
+          });
+        }
         renderingIssues = [
-          `The previous renderer response was rejected: ${message}. Return a single valid JSON object. Escape backslashes in strings, omit trailing commas, and preserve the required lesson schema and plan references.`,
+          `The previous renderer response was rejected: ${message}. Return one valid JSON object. Escape every LaTeX backslash, encode line breaks and quotes inside strings, omit trailing commas, and preserve the required lesson schema and plan references.`,
         ];
-        if (attempt === 1) throw error;
+        if (attempt === 1) throw new LessonOutputValidationError(message);
         continue;
       }
       const verification = await verifyRenderedLesson(
@@ -343,7 +371,8 @@ async function generateLessonJson(
       `The generated lesson did not pass independent validation: ${renderingIssues.join("; ")}`,
     );
   } catch (error) {
-    if (error instanceof GroqRateLimitError) throw error;
+    if (error instanceof GroqRateLimitError || error instanceof LessonOutputValidationError)
+      throw error;
     const message = error instanceof Error ? error.message : "Unknown lesson rendering error.";
     throw new Error(`Unable to render the verified teaching plan: ${message}`);
   }
@@ -366,6 +395,13 @@ const generateAnswerServerFn = createServerFn({ method: "POST" })
         sources: [],
       };
     } catch (error) {
+      if (error instanceof LessonOutputValidationError) {
+        console.warn(
+          "[lesson-generation] Structured lesson failed after retry; keeping the text answer.",
+          error.message,
+        );
+        return { answer: "", sources: [], fallbackToText: true };
+      }
       const message =
         error instanceof Error ? error.message : "An unexpected lesson generation error occurred.";
       return { answer: JSON.stringify({ error: message }), sources: [], error: message };
