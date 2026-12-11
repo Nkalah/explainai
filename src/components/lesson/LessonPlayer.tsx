@@ -22,7 +22,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import type { LessonStepExplanationMode, LessonStepExplanationState } from "@/lib/parseLesson";
-import { isCorrectUnderstandingAnswer } from "@/lib/parseLesson";
+import { isCorrectUnderstandingAnswer, isGroundingRestatement } from "@/lib/parseLesson";
 
 const math = create(all);
 const StepExplanationMarkdown = lazy(() => import("@/components/chat/ChatMarkdown"));
@@ -2110,6 +2110,12 @@ function LessonPlayerView({
   const hasExtraGuidance = guidedRows.some((row) => row.extra);
   const showGuidedDetails = expandedGuidanceScene === sceneIndex;
   const nextTopics = suggestedTopics.filter((topic) => topic.trim()).slice(0, 2);
+  const groundingGiven = lesson.solution.given.filter(
+    (item) => !isGroundingRestatement(item, lesson.solution.question),
+  );
+  const groundingFind = isGroundingRestatement(lesson.solution.find, lesson.solution.question)
+    ? null
+    : lesson.solution.find;
   const referencedSteps = scene.stepRefs
     .map((stepId) => lesson.solution.steps.find((step) => step.id === stepId))
     .filter((step): step is Lesson["solution"]["steps"][number] => step !== undefined);
@@ -2149,22 +2155,22 @@ function LessonPlayerView({
               <p>{lesson.solution.question}</p>
             </div>
             <div className="lesson-grounding-facts">
-              <div>
-                <h4>What we know</h4>
-                {lesson.solution.given.length > 0 ? (
+              {groundingGiven.length > 0 ? (
+                <div>
+                  <h4>What we know</h4>
                   <ul>
-                    {lesson.solution.given.map((item, index) => (
+                    {groundingGiven.map((item, index) => (
                       <li key={`${index}-${item}`}>{item}</li>
                     ))}
                   </ul>
-                ) : (
-                  <p>No specific values or conditions were provided.</p>
-                )}
-              </div>
-              <div>
-                <h4>What we need to find</h4>
-                <p>{lesson.solution.find}</p>
-              </div>
+                </div>
+              ) : null}
+              {groundingFind ? (
+                <div>
+                  <h4>What we need to find</h4>
+                  <p>{groundingFind}</p>
+                </div>
+              ) : null}
               <div>
                 <h4>Method</h4>
                 <p>{lesson.solution.method}</p>
@@ -2328,7 +2334,7 @@ function LessonPlayerView({
                 className="lesson-progress-slider"
                 type="range"
                 min={0}
-                max={Math.max(lesson.scenes.length - 1, 1)}
+                max={lesson.scenes.length - 1}
                 step={1}
                 value={sceneIndex}
                 aria-label="Jump to lesson step"
@@ -2425,12 +2431,12 @@ function LessonPlayerView({
         <aside className="lesson-details min-w-0">
           <section className="lesson-solution" aria-labelledby={solutionHeadingId}>
             <h3 id={solutionHeadingId}>What we’re learning</h3>
-            <p className="lesson-solution-answer">{lesson.solution.find}</p>
-            {lesson.solution.given.length > 0 ? (
+            {groundingFind ? <p className="lesson-solution-answer">{groundingFind}</p> : null}
+            {groundingGiven.length > 0 ? (
               <div className="lesson-solution-values">
                 <strong>What we know</strong>
                 <ul>
-                  {lesson.solution.given.map((given, index) => (
+                  {groundingGiven.map((given, index) => (
                     <li key={`${index}-${given}`}>{given}</li>
                   ))}
                 </ul>

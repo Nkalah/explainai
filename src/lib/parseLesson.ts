@@ -122,6 +122,133 @@ export interface LessonScript {
   [key: string]: unknown;
 }
 
+const QUESTION_INTERPRETATION_INTENTS = [
+  /\b(?:read|reading|interpret|interpreting|restate|restating|paraphrase|paraphrasing)\s+(?:(?:the|this)\s+)?(?:user's\s+|student's\s+)?(?:question|request|prompt)\b/i,
+  /\bidentify(?:ing)?\s+(?:the\s+)?core\s+ask\b/i,
+  /\bunderstand(?:ing)?\s+(?:the\s+)?question\b/i,
+  /\bunderstand(?:ing)?\s+what\s+(?:(?:is\s+)?being\s+asked|explanation\s+is\s+needed)\b/i,
+  /\brecognize(?:s|d|ing)?\s+that\s+(?:the\s+)?(?:user|student)\s+asks?\b/i,
+  /\bidentify(?:ing)?\s+what\s+(?:the\s+)?(?:user|student)\s+(?:asks?|wants?)\b/i,
+  /\bwhat\s+(?:is\s+)?being\s+asked\b/i,
+  /\bquestion\s+grounding\b/i,
+];
+
+export function removeLeadingQuestionInterpretationScenes(lesson: LessonScript): LessonScript {
+  let firstTeachingScene = 0;
+  while (
+    firstTeachingScene < lesson.scenes.length &&
+    isQuestionInterpretationScene(lesson.scenes[firstTeachingScene])
+  ) {
+    firstTeachingScene++;
+  }
+
+  if (firstTeachingScene === 0) return lesson;
+  if (firstTeachingScene === lesson.scenes.length) {
+    console.warn(
+      "All lesson scenes matched question-interpretation intents; keeping the original lesson.",
+    );
+    return lesson;
+  }
+
+  const removedSceneStepIds = new Set(
+    lesson.scenes.slice(0, firstTeachingScene).flatMap((scene) => scene.stepRefs),
+  );
+  const retainedScenes = lesson.scenes.slice(firstTeachingScene);
+  const retainedSceneStepIds = new Set(retainedScenes.flatMap((scene) => scene.stepRefs));
+  const steps = lesson.solution.steps.filter(
+    (step) => !removedSceneStepIds.has(step.id) || retainedSceneStepIds.has(step.id),
+  );
+  if (steps.length === 0) {
+    console.warn(
+      "Removing question-interpretation scenes would leave no solution steps; keeping the original lesson.",
+    );
+    return lesson;
+  }
+
+  const stepIdMap = new Map<string, string>();
+  const remappedSteps = steps.map((step, index) => {
+    const remappedId = `step-${index + 1}`;
+    stepIdMap.set(step.id, remappedId);
+    return { ...step, id: remappedId };
+  });
+  const remediation = lesson.challenge.remediation;
+
+  return {
+    ...lesson,
+    solution: {
+      ...lesson.solution,
+      steps: remappedSteps,
+    },
+    challenge: remediation
+      ? {
+          ...lesson.challenge,
+          remediation: {
+            ...remediation,
+            stepRef: stepIdMap.get(remediation.stepRef) ?? remappedSteps[0].id,
+          },
+        }
+      : lesson.challenge,
+    scenes: retainedScenes.map((scene, index) => ({
+      ...scene,
+      id: index + 1,
+      stepRefs: scene.stepRefs.flatMap((stepId) => {
+        const remappedId = stepIdMap.get(stepId);
+        return remappedId ? [remappedId] : [];
+      }),
+    })),
+  };
+}
+
+function isQuestionInterpretationScene(scene: LessonScene): boolean {
+  const text = [
+    scene.caption,
+    scene.section,
+    scene.doing,
+    scene.why,
+    scene.changed,
+    scene.remember,
+    scene.title,
+    scene.goal,
+    scene.purpose,
+  ]
+    .filter((value): value is string => typeof value === "string")
+    .join(" ");
+  return QUESTION_INTERPRETATION_INTENTS.some((intent) => intent.test(text));
+}
+
+export function isGroundingRestatement(value: string, question: string): boolean {
+  if (!value.trim()) return true;
+  if (QUESTION_INTERPRETATION_INTENTS.some((intent) => intent.test(value))) return true;
+
+  const normalize = (text: string) =>
+    text
+      .normalize("NFKC")
+      .toLocaleLowerCase()
+      .replace(
+        /\b(?:the|a|an|what|how|why|does|do|is|are|can|you|please|explain|show|draw|plot|graph|tell|me|we|need|find|to|of|for|in|on|and|or)\b/g,
+        " ",
+      )
+      .replace(/\bworks\b/g, "work")
+      .replace(/\bsquared\b/g, "2")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim()
+      .replace(/\s+/g, " ");
+  const normalizedValue = normalize(value);
+  const normalizedQuestion = normalize(question);
+  if (normalizedValue === normalizedQuestion) return true;
+
+  const valueWords = new Set(normalizedValue.split(" ").filter(Boolean));
+  const questionWords = new Set(normalizedQuestion.split(" ").filter(Boolean));
+  const sharedWords = [...valueWords].filter((word) => questionWords.has(word)).length;
+  return (
+    valueWords.size >= 3 &&
+    questionWords.size >= 3 &&
+    sharedWords >= 3 &&
+    sharedWords / valueWords.size >= 0.9 &&
+    sharedWords / questionWords.size >= 0.9
+  );
+}
+
 const STEP_ROLES: SolutionStepRole[] = [
   "understand",
   "given",

@@ -15,7 +15,9 @@ LESSON GROUNDING
 - Ensure the lesson makes the final verified answer understandable and explicit. Never switch to an unrelated worked example.
 
 TEACHING STYLE
-- Open with a hook (a concrete question), not a definition.
+- Begin scene 1 by teaching the actual concept or first useful reasoning move; do not restate or interpret the request.
+- The question may be acknowledged in at most one short sentence of scene 1 narration, never as its own scene.
+- Forbidden step intents: "read the question", "identify the core ask", "understand what is being asked", "interpret the request", and "recognize that the user asks...".
 - Build intuition from the actual reasoning before using formulas.
 - One idea per scene, max 2 short sentences of narration.
 - Group scenes into 2 to 4 named sections, using a consistent section name for each group.

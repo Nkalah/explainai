@@ -10,6 +10,7 @@ import {
   parseLesson,
   parseLessonPlan,
   parseLessonSolution,
+  removeLeadingQuestionInterpretationScenes,
   type LessonPlan,
   type LessonSolution,
 } from "./parseLesson";
@@ -364,7 +365,9 @@ async function generateLessonJson(
         lesson,
         conversationContext,
       );
-      if (verification.passed) return JSON.stringify(lesson);
+      if (verification.passed) {
+        return JSON.stringify(removeLeadingQuestionInterpretationScenes(lesson));
+      }
       renderingIssues = verification.issues;
     }
     throw new Error(

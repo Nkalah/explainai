@@ -12,9 +12,9 @@ Work through this sequence:
 7. Record every concrete numeric calculation as a separate arithmetic expression and result. Use only arithmetic notation with numbers, parentheses, +, -, *, /, and ^ in each expression/result so the application can recompute it deterministically. Break multi-step arithmetic into intermediate calculations.
 8. Connect each reasoning step to a literal phrase from the question or relevant conversationContext (or use "whole question" when the full request is relevant). Give calculation references for any step that uses a listed calculation.
 9. Check the result independently. For arithmetic, recalculate; for explanations, check that each requested part is addressed and the reasoning supports the answer.
-10. In step 1, explicitly restate the relevant quantities, conditions, and constraints from the question or relevant conversationContext in "reasoning". For conceptual questions without quantities, restate the exact topic or request instead.
+10. Start the steps with the first substantive reasoning move toward the answer. Never create a standalone step to read, interpret, restate, or identify what the question asks.
 
-If the question is ambiguous or missing information needed for a unique answer, identify that in "given" and "find", explain the limitation in "answer", and do not guess. For conceptual questions, "given" and "variables" may be empty arrays; identify the topic/request in "find" and use an appropriate reasoning method. Use null for exactValue, approximateValue, or units when they do not apply.
+If the question is ambiguous or missing information needed for a unique answer, identify the missing information in "given" or "find", explain the limitation in "answer", and do not guess. Keep "given" to concrete facts, values, conditions, or definitions; never use it to paraphrase the question. Make "find" a specific concept, result, or mechanism to learn or derive, not a restatement of the request. For conceptual questions, "given" and "variables" may be empty arrays. Use null for exactValue, approximateValue, or units when they do not apply.
 
 Return ONLY valid JSON with this exact shape:
 {
@@ -33,7 +33,7 @@ Return ONLY valid JSON with this exact shape:
     {
       "id": "step-1",
       "questionPart": "literal phrase copied from the question, or whole question",
-      "role": "understand | given | find | plan | calculation | reasoning | verify | answer",
+      "role": "given | find | plan | calculation | reasoning | verify | answer",
       "reasoning": "one real step toward answering the exact question",
       "calculationRefs": ["calc-1"]
     }

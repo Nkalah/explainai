@@ -43,9 +43,11 @@ const {
   evaluateArithmetic,
   getLessonStepContext,
   isCorrectUnderstandingAnswer,
+  isGroundingRestatement,
   parseLesson,
   parseLessonPlan,
   parseLessonSolution,
+  removeLeadingQuestionInterpretationScenes,
 } = await import(`data:text/javascript;base64,${Buffer.from(parserJavascript).toString("base64")}`);
 
 test("fixture lesson matches the required structure", async () => {
@@ -106,6 +108,117 @@ test("parser rejects a lesson that only teaches a topic without an exact solutio
     () => parseLesson(JSON.stringify(lesson), "What shape does y = x^2 make when we plot points?"),
     /question analysis/,
   );
+});
+
+test("leading question-interpretation scenes are removed and remaining steps are renumbered", async () => {
+  const raw = await readFile(
+    new URL("../src/fixtures/parabola-lesson.json", import.meta.url),
+    "utf8",
+  );
+  const lesson = structuredClone(parseLesson(raw, JSON.parse(raw).solution.question));
+  const [firstStep, secondStep, thirdStep] = lesson.solution.steps;
+  assert.ok(firstStep && secondStep && thirdStep);
+  lesson.solution.steps = [firstStep, secondStep, thirdStep];
+  lesson.scenes = lesson.scenes.slice(0, 3);
+  lesson.scenes[0].doing = "Read the question";
+  lesson.scenes[1].doing = "Identify the core ask";
+  lesson.scenes[2].caption = "Plot the function";
+  lesson.scenes[0].stepRefs = [firstStep.id];
+  lesson.scenes[1].stepRefs = [secondStep.id];
+  lesson.scenes[2].stepRefs = [thirdStep.id];
+  lesson.challenge.remediation = {
+    likelyMisconception: "A question statement is itself a solution step.",
+    simplerQuestion: "What is 2 + 2?",
+    simplerHint: "Add the two values.",
+    simplerAnswer: "4",
+    explanation: "Two plus two equals four.",
+    stepRef: firstStep.id,
+  };
+
+  const filtered = removeLeadingQuestionInterpretationScenes(lesson);
+
+  assert.equal(filtered.scenes.length, 1);
+  assert.equal(filtered.scenes[0].caption, "Plot the function");
+  assert.equal(filtered.scenes[0].id, 1);
+  assert.deepEqual(
+    filtered.solution.steps.map((step) => step.id),
+    ["step-1"],
+  );
+  assert.equal(filtered.solution.steps[0].reasoning, thirdStep.reasoning);
+  assert.deepEqual(filtered.scenes[0].stepRefs, ["step-1"]);
+  assert.equal(filtered.challenge.remediation.stepRef, "step-1");
+});
+
+test("sample lesson openings start with teaching instead of interpreting the request", async () => {
+  const raw = await readFile(
+    new URL("../src/fixtures/parabola-lesson.json", import.meta.url),
+    "utf8",
+  );
+  const template = parseLesson(raw, JSON.parse(raw).solution.question);
+  const examples = [
+    {
+      question: "How does recursion work?",
+      intent: "Read the question",
+      teaching: "A function calls itself with a smaller input",
+    },
+    {
+      question: "Draw the graph of y = x**2",
+      intent: "Recognize that the user asks for a drawing of the graph",
+      teaching: "Plot the vertex and symmetric points",
+    },
+    {
+      question: "What is a derivative?",
+      intent: "Identify the core ask",
+      teaching: "A derivative measures instantaneous change",
+    },
+  ];
+
+  for (const example of examples) {
+    const lesson = structuredClone(template);
+    lesson.solution.question = example.question;
+    lesson.scenes = lesson.scenes.slice(0, 2);
+    lesson.scenes[0].title = example.intent;
+    lesson.scenes[0].doing = example.intent;
+    lesson.scenes[1].title = example.teaching;
+    lesson.scenes[1].doing = example.teaching;
+
+    const filtered = removeLeadingQuestionInterpretationScenes(lesson);
+    assert.equal(filtered.scenes.length, 1, example.question);
+    assert.equal(filtered.scenes[0].title, example.teaching, example.question);
+  }
+});
+
+test("all-question-interpretation plans fall back to the original and warn", async () => {
+  const raw = await readFile(
+    new URL("../src/fixtures/parabola-lesson.json", import.meta.url),
+    "utf8",
+  );
+  const lesson = structuredClone(parseLesson(raw, JSON.parse(raw).solution.question));
+  for (const scene of lesson.scenes) scene.doing = "Interpret the request";
+
+  const originalWarn = console.warn;
+  let warningCount = 0;
+  console.warn = () => {
+    warningCount++;
+  };
+  try {
+    assert.equal(removeLeadingQuestionInterpretationScenes(lesson), lesson);
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(warningCount, 1);
+});
+
+test("grounding fields that repeat the question are detected without hiding new facts", () => {
+  const question = "How does recursion work?";
+
+  assert.equal(isGroundingRestatement(question, question), true);
+  assert.equal(isGroundingRestatement("Explain how recursion works.", question), true);
+  assert.equal(
+    isGroundingRestatement("A function calls itself with a smaller input.", question),
+    false,
+  );
+  assert.equal(isGroundingRestatement("3 baskets each hold 4 apples.", question), false);
 });
 
 test("understanding check validates answers and bounds remediation to lesson steps", async () => {
