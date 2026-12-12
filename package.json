@@ -8,7 +8,7 @@
     "build": "vite build && node scripts/fix-server-preview.mjs",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
-    "test:lesson": "node scripts/test-lesson.mjs",
+    "test:lesson": "node --env-file-if-exists=.env scripts/test-lesson.mjs",
     "lint": "eslint .",
     "format": "prettier --write ."
   },

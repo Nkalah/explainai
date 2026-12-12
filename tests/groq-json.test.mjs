@@ -16,12 +16,31 @@ const clientJavascript = ts.transpileModule(isolatedSource, {
     target: ts.ScriptTarget.ES2022,
   },
 }).outputText;
-const { callGroqJson } = await import(
+const groqClient = await import(
   `data:text/javascript;base64,${Buffer.from(clientJavascript).toString("base64")}`
 );
+const { callGroqJson, GroqConfigurationError } = groqClient;
+
+test("Groq calls require a server-side API key", async () => {
+  const originalKey = process.env.GROQ_API_KEY;
+  delete process.env.GROQ_API_KEY;
+  try {
+    await assert.rejects(
+      callGroqJson([{ role: "user", content: "Return JSON." }]),
+      (error) =>
+        error instanceof GroqConfigurationError &&
+        /GROQ_API_KEY/.test(error.message),
+    );
+  } finally {
+    if (originalKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = originalKey;
+  }
+});
 
 test("JSON-mode Groq responses sanitize fences and preserve unescaped LaTeX commands", async () => {
   const originalFetch = globalThis.fetch;
+  const originalKey = process.env.GROQ_API_KEY;
+  process.env.GROQ_API_KEY = "test-key";
   const requests = [];
   const responses = [
     `\`\`\`json\nModel response: ${String.raw`{"formula":"\frac{x}{y} \times 2 \geq 1"}`}\n\`\`\``,
@@ -49,5 +68,7 @@ test("JSON-mode Groq responses sanitize fences and preserve unescaped LaTeX comm
     assert.equal(requests[1].response_format.type, "json_object");
   } finally {
     globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = originalKey;
   }
 });

@@ -10,7 +10,7 @@ Requirements: Node.js 20.19+ or 22.12+, and npm.
    ```sh
    npm ci
    ```
-2. Create a `.env` file in the project root and configure the variables below.
+2. Copy `.env.example` to `.env` and configure the variables below.
 3. Start the development server:
    ```sh
    npm run dev
@@ -22,6 +22,16 @@ Requirements: Node.js 20.19+ or 22.12+, and npm.
 - `TAVILY_API_KEY` — optional; required for features that retrieve web sources.
 
 Keep API keys server-side and never commit `.env` files.
+
+## Live AI test
+
+Set `GROQ_API_KEY` in `.env`, then run:
+
+```sh
+npm run test:lesson
+```
+
+The test sends real Groq requests and exits successfully only if the JSON responses match the expected lesson shape. It requires a valid Groq API key and available quota.
 
 ## Production build
 

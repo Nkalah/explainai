@@ -24,6 +24,15 @@ export type GroqJsonRequestOptions = {
   maxTokens?: number;
 };
 
+export class GroqConfigurationError extends Error {
+  constructor() {
+    super(
+      "GROQ_API_KEY is not configured. Set it in the server-side environment or .env file.",
+    );
+    this.name = "GroqConfigurationError";
+  }
+}
+
 export class GroqJsonValidationError extends Error {
   constructor(public readonly failedGeneration?: string) {
     super("Groq rejected the generated response as invalid JSON.");
@@ -78,21 +87,37 @@ async function callGroq(
   messages: GroqMessage[],
   options: CallGroqOptions,
 ): Promise<GroqJsonResult> {
-  const response = await fetch(GROQ_API_URL, {
-    method: "POST",
-    signal: AbortSignal.timeout(60000),
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: "openai/gpt-oss-120b",
-      ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
-      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
-      ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
-      messages,
-    }),
-  });
+  const apiKey = process.env.GROQ_API_KEY?.trim();
+  if (!apiKey) {
+    throw new GroqConfigurationError();
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(GROQ_API_URL, {
+      method: "POST",
+      signal: AbortSignal.timeout(60000),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-120b",
+        ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
+        ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+        ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+        messages,
+      }),
+    });
+  } catch (error) {
+    if (
+      error instanceof DOMException &&
+      (error.name === "AbortError" || error.name === "TimeoutError")
+    ) {
+      throw new Error("Groq request timed out after 60 seconds.");
+    }
+    throw new Error("Groq request failed: unable to reach the AI service.");
+  }
 
   if (response.status === 429) {
     const errorBody = await response.text();
@@ -122,6 +147,13 @@ async function callGroq(
   if (!response.ok) {
     const errorBody = await response.text();
 
+    if (response.status === 401 || response.status === 403) {
+      console.error("Groq authentication failed:", response.status);
+      throw new Error(
+        "Groq authentication failed. Check the server-side GROQ_API_KEY configuration.",
+      );
+    }
+
     if (response.status === 400) {
       let errorJson: unknown;
       try {
@@ -144,15 +176,42 @@ async function callGroq(
       }
     }
 
-    console.error("Groq API error:", response.status, errorBody);
-    throw new Error(`Groq API error: ${response.status} - ${errorBody}`);
+    if (response.status >= 500) {
+      console.error("Groq API server error:", response.status);
+      throw new Error("Groq is temporarily unavailable. Please try again shortly.");
+    }
+
+    console.error("Groq API error:", response.status);
+    throw new Error(`Groq API request failed (${response.status}).`);
   }
 
-  const json = await response.json();
-  const raw = json.choices?.[0]?.message?.content as string | undefined;
+  let json: unknown;
+  try {
+    json = await response.json();
+  } catch {
+    throw new Error("Groq returned malformed JSON instead of a valid API response.");
+  }
+  if (!isRecord(json)) {
+    throw new Error("Groq returned an unexpected API response.");
+  }
+  const choice = Array.isArray(json.choices) ? json.choices[0] : null;
+  const choiceMessage = isRecord(choice) && isRecord(choice.message)
+    ? choice.message
+    : null;
+  const usage = isRecord(json.usage)
+    ? {
+        prompt_tokens: typeof json.usage.prompt_tokens === "number" ? json.usage.prompt_tokens : 0,
+        completion_tokens:
+          typeof json.usage.completion_tokens === "number" ? json.usage.completion_tokens : 0,
+        total_tokens: typeof json.usage.total_tokens === "number" ? json.usage.total_tokens : 0,
+      }
+    : undefined;
+
+  const raw =
+    typeof choiceMessage?.content === "string" ? choiceMessage.content : undefined;
 
   if (!raw) {
-    return { data: null, usage: json.usage };
+    return { data: null, usage };
   }
 
   if (options.jsonMode) {
@@ -160,10 +219,10 @@ async function callGroq(
     if (!data && process.env.NODE_ENV !== "production") {
       console.error("Failed to parse Groq JSON response:", raw);
     }
-    return { data, raw, usage: json.usage };
+    return { data, raw, usage };
   }
 
-  return { data: { text: raw } as Record<string, unknown>, usage: json.usage };
+  return { data: { text: raw } as Record<string, unknown>, usage };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

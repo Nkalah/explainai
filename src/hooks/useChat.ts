@@ -48,6 +48,8 @@ function lessonFailureKind(error: unknown): ChatTurn["lessonErrorKind"] {
   if (typeof navigator !== "undefined" && !navigator.onLine) return "offline";
   if (error instanceof DOMException && error.name === "AbortError") return "timeout";
   if (error instanceof Error && /timed?\s*out|timeout/i.test(error.message)) return "timeout";
+  if (error instanceof Error && /GROQ_API_KEY|authentication failed/i.test(error.message))
+    return "server";
   if (error instanceof Error && /network|fetch failed|connection/i.test(error.message))
     return "offline";
   if (
@@ -77,6 +79,10 @@ function lessonFailureMessage(error: unknown): string {
 function answerFailureMessage(error: unknown): string {
   if (error instanceof GroqRateLimitError)
     return "The service is busy right now. Please try again shortly.";
+  if (error instanceof Error && /GROQ_API_KEY/i.test(error.message))
+    return "The AI service is not configured. GROQ_API_KEY is missing on the server.";
+  if (error instanceof Error && /Groq authentication failed/i.test(error.message))
+    return "The AI service rejected its credentials. Check GROQ_API_KEY on the server.";
   if (typeof navigator !== "undefined" && !navigator.onLine)
     return "Your connection dropped before we could answer.";
   if (error instanceof DOMException && error.name === "TimeoutError")

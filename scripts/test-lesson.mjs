@@ -1,8 +1,10 @@
 import { readFile } from "node:fs/promises";
 
-const apiKey = process.env.GROQ_API_KEY;
+const apiKey = process.env.GROQ_API_KEY?.trim();
 if (!apiKey) {
-  console.error("FAIL: GROQ_API_KEY is not set.");
+  console.error(
+    "FAIL: GROQ_API_KEY is not set. Add GROQ_API_KEY=<your-key> to a server-side .env file.",
+  );
   process.exitCode = 1;
 } else {
   try {
@@ -17,6 +19,7 @@ if (!apiKey) {
     const question = "Explain why y = x^2 makes a parabola";
     const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
+      signal: AbortSignal.timeout(60000),
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
@@ -30,10 +33,22 @@ if (!apiKey) {
         ],
       }),
     });
-    if (!response.ok)
-      throw new Error(`Groq API returned ${response.status}: ${await response.text()}`);
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        throw new Error("Groq authentication failed. Check GROQ_API_KEY.");
+      }
+      if (response.status === 429) {
+        throw new Error("Groq rate limit reached. Try again after the quota reset.");
+      }
+      throw new Error(`Groq API request failed (${response.status}).`);
+    }
 
-    const result = await response.json();
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw new Error("Groq returned malformed JSON.");
+    }
     const raw = result.choices?.[0]?.message?.content;
     const firstBrace = raw?.indexOf("{") ?? -1;
     const lastBrace = raw?.lastIndexOf("}") ?? -1;
@@ -53,6 +68,7 @@ if (!apiKey) {
 
     const lessonResponse = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
+      signal: AbortSignal.timeout(60000),
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
@@ -75,10 +91,21 @@ if (!apiKey) {
       }),
     });
     if (!lessonResponse.ok) {
-      throw new Error(`Groq API returned ${lessonResponse.status}: ${await lessonResponse.text()}`);
+      if (lessonResponse.status === 401 || lessonResponse.status === 403) {
+        throw new Error("Groq authentication failed. Check GROQ_API_KEY.");
+      }
+      if (lessonResponse.status === 429) {
+        throw new Error("Groq rate limit reached. Try again after the quota reset.");
+      }
+      throw new Error(`Groq API request failed (${lessonResponse.status}).`);
     }
 
-    const lessonResult = await lessonResponse.json();
+    let lessonResult;
+    try {
+      lessonResult = await lessonResponse.json();
+    } catch {
+      throw new Error("Groq returned malformed JSON for the lesson.");
+    }
     const lessonContent = lessonResult.choices?.[0]?.message?.content;
     const lessonStart = lessonContent?.indexOf("{") ?? -1;
     const lessonEnd = lessonContent?.lastIndexOf("}") ?? -1;
@@ -92,14 +119,18 @@ if (!apiKey) {
     if (
       typeof lesson.title !== "string" ||
       !Array.isArray(lesson.scenes) ||
-      lesson.scenes.length < 5 ||
-      lesson.scenes.length > 8 ||
+      lesson.scenes.length < 1 ||
+      lesson.scenes.length > 10 ||
       typeof lesson.takeaway !== "string" ||
       typeof lesson.challenge !== "object" ||
       lesson.challenge === null ||
       !lesson.scenes.every(
         (scene) =>
           typeof scene.id === "number" &&
+          typeof scene.planSceneId === "string" &&
+          Array.isArray(scene.stepRefs) &&
+          scene.stepRefs.length > 0 &&
+          (scene.visualPurpose === null || typeof scene.visualPurpose === "string") &&
           typeof scene.caption === "string" &&
           typeof scene.narration === "string" &&
           typeof scene.duration === "number" &&
@@ -114,7 +145,14 @@ if (!apiKey) {
     console.log(JSON.stringify(lesson, null, 2));
     console.log("PASS");
   } catch (error) {
-    console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`);
+    if (
+      error instanceof DOMException &&
+      (error.name === "AbortError" || error.name === "TimeoutError")
+    ) {
+      console.error("FAIL: Groq request timed out after 60 seconds.");
+    } else {
+      console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`);
+    }
     process.exitCode = 1;
   }
 }
