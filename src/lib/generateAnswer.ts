@@ -65,6 +65,7 @@ const LESSON_VERIFICATION_CHECKS = [
   "stepTraceability",
   "visualFidelity",
   "practiceConsistency",
+  "teachingQuality",
 ] as const;
 
 type LessonVerificationCheck = (typeof LESSON_VERIFICATION_CHECKS)[number];
@@ -111,13 +112,21 @@ async function solveQuestion(
   conversationContext?: Array<{ role: "user" | "assistant"; content: string }>,
   correction?: string[],
 ): Promise<LessonSolution> {
-  const response = await callGroqJson([
-    { role: "system", content: solverPrompt },
-    {
-      role: "user",
-      content: buildSolverPrompt(question, referenceAnswer, conversationContext, correction),
-    },
-  ]);
+  let response: Awaited<ReturnType<typeof callGroqJson>>;
+  try {
+    response = await callGroqJson([
+      { role: "system", content: solverPrompt },
+      {
+        role: "user",
+        content: buildSolverPrompt(question, referenceAnswer, conversationContext, correction),
+      },
+    ]);
+  } catch (error) {
+    if (!(error instanceof GroqJsonValidationError)) throw error;
+    throw new SolutionValidationError(
+      "The previous question analysis was not valid JSON. Return the complete required JSON object with every field and no prose.",
+    );
+  }
   if (isDev) {
     console.info("[lesson-generation] solution response before validation", {
       question,
@@ -183,12 +192,37 @@ async function verifySolution(
 }
 
 async function planLesson(question: string, solution: LessonSolution): Promise<LessonPlan> {
-  const { data } = await callGroqJson([
-    { role: "system", content: lessonPlanPrompt },
-    { role: "user", content: JSON.stringify({ question, verifiedSolution: solution }) },
-  ]);
-  if (!data) throw new Error("The lesson planner returned no teaching plan.");
-  return parseLessonPlan(data, solution);
+  let feedback = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let data: Record<string, unknown> | null;
+    try {
+      ({ data } = await callGroqJson([
+        {
+          role: "system",
+          content: feedback
+            ? `${lessonPlanPrompt}\n\nThe previous plan was rejected: ${feedback}. Correct the plan so every scene has valid fields, references only existing solution steps, and the first scene starts teaching immediately. Return only the required JSON.`
+            : lessonPlanPrompt,
+        },
+        { role: "user", content: JSON.stringify({ question, verifiedSolution: solution }) },
+      ]));
+    } catch (error) {
+      if (!(error instanceof GroqJsonValidationError) || attempt === 1) throw error;
+      feedback = "The response was not valid JSON";
+      continue;
+    }
+
+    if (!data) {
+      feedback = "The response contained no valid JSON object";
+      continue;
+    }
+    try {
+      return parseLessonPlan(data, solution);
+    } catch (error) {
+      feedback = error instanceof Error ? error.message : "The plan did not match its schema";
+      if (attempt === 1) throw error;
+    }
+  }
+  throw new Error(`The lesson planner could not produce a valid plan: ${feedback}`);
 }
 
 function buildLessonPrompt(

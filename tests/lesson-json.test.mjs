@@ -171,6 +171,16 @@ test("sample lesson openings start with teaching instead of interpreting the req
       intent: "Identify the core ask",
       teaching: "A derivative measures instantaneous change",
     },
+    {
+      question: "Explain how to draw the graph of x squared",
+      intent: "We are given y = x^2 and need to sketch its graph",
+      teaching: "Square each selected x-value to find its y-coordinate",
+    },
+    {
+      question: "How does binary search work?",
+      intent: "Identify the need for an explanation of the algorithm",
+      teaching: "Compare the target with the middle value of a sorted list",
+    },
   ];
 
   for (const example of examples) {
@@ -207,6 +217,37 @@ test("all-question-interpretation plans fall back to the original and warn", asy
     console.warn = originalWarn;
   }
   assert.equal(warningCount, 1);
+});
+
+test("verified code examples are preserved and must be displayed by their referenced scene", async () => {
+  const raw = await readFile(
+    new URL("../src/fixtures/parabola-lesson.json", import.meta.url),
+    "utf8",
+  );
+  const lesson = structuredClone(JSON.parse(raw));
+  const stepRef = lesson.solution.steps[0].id;
+  const codeExample = {
+    language: "C++",
+    code: "int twice(int value) { return value * 2; }",
+    execution: "Calling twice(3) returns 6.",
+    stepRef,
+  };
+  lesson.solution.codeExamples = [codeExample];
+  lesson.scenes[0].stepRefs = [stepRef];
+  lesson.scenes[0].codeExample = codeExample;
+
+  const parsed = parseLesson(JSON.stringify(lesson), lesson.solution.question);
+  assert.deepEqual(parsed.solution.codeExamples, [codeExample]);
+  assert.deepEqual(parsed.scenes[0].codeExample, codeExample);
+
+  lesson.scenes[0].codeExample = {
+    ...codeExample,
+    code: `${codeExample.code} // changed`,
+  };
+  assert.throws(
+    () => parseLesson(JSON.stringify(lesson), lesson.solution.question),
+    /invalid or unverified code example/,
+  );
 });
 
 test("grounding fields that repeat the question are detected without hiding new facts", () => {
@@ -290,6 +331,44 @@ test("question steps allow equivalent question references but enforce the step s
         question,
       ),
     /Solution step 1 is invalid/,
+  );
+});
+
+test("solution and teaching-plan openings must contribute to teaching", async () => {
+  const raw = await readFile(
+    new URL("../src/fixtures/parabola-lesson.json", import.meta.url),
+    "utf8",
+  );
+  const template = JSON.parse(raw);
+  const question = template.solution.question;
+  const solution = structuredClone(template.solution);
+  solution.steps[0].reasoning = "Identify that the student requests an explanation.";
+  assert.throws(
+    () => parseLessonSolution(solution, question),
+    /only restates or outlines the request/,
+  );
+
+  const validSolution = parseLessonSolution(template.solution, question);
+  assert.throws(
+    () =>
+      parseLessonPlan(
+        {
+          title: "Test lesson",
+          objective: "Explain the graph.",
+          scenes: [
+            {
+              id: "teaching-1",
+              title: "Identify the request",
+              purpose: "Explain what the student asks before teaching.",
+              stepRefs: validSolution.steps.map((step) => step.id),
+              visualType: "none",
+              visualPurpose: null,
+            },
+          ],
+        },
+        validSolution,
+      ),
+    /first teaching-plan scene must teach the concept/,
   );
 });
 

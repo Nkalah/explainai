@@ -16,6 +16,13 @@ export interface CalculationCheck {
   units: string | null;
 }
 
+export interface LessonCodeExample {
+  language: string;
+  code: string;
+  execution: string;
+  stepRef: string;
+}
+
 export interface LessonVariable {
   symbol: string;
   definition: string;
@@ -33,6 +40,7 @@ export interface LessonSolution {
   approximateValue: string | null;
   units: string | null;
   steps: SolutionStep[];
+  codeExamples?: LessonCodeExample[];
   calculations: CalculationCheck[];
   finalCalculationId: string | null;
   verification: string;
@@ -89,6 +97,7 @@ export interface LessonScene {
   visualPurpose: string | null;
   caption: string;
   narration: string;
+  codeExample?: LessonCodeExample;
   section?: string;
   doing?: string;
   why?: string;
@@ -131,6 +140,14 @@ const QUESTION_INTERPRETATION_INTENTS = [
   /\bidentify(?:ing)?\s+what\s+(?:the\s+)?(?:user|student)\s+(?:asks?|wants?)\b/i,
   /\bwhat\s+(?:is\s+)?being\s+asked\b/i,
   /\bquestion\s+grounding\b/i,
+  /\b(?:identify|state|restate|clarify)\s+(?:the\s+)?(?:request|question|task|goal)\b/i,
+  /\b(?:outline|preview)\s+(?:the\s+)?(?:lesson|plan|strategy|approach)\b/i,
+  /\b(?:we|you)\s+(?:are\s+)?(?:given|asked)\b/i,
+  /\bidentify\s+the\s+need\s+for\s+(?:an?\s+)?explanation\b/i,
+  /\b(?:identify|determine|state)\s+(?:that\s+)?(?:the\s+)?(?:student|learner|user)\s+(?:is asking|asks?|requests?|wants?)\b/i,
+  /\b(?:identify|state)\s+(?:the\s+)?(?:equation|given equation|problem statement)\s+(?:to|being)\s+(?:be\s+)?(?:graphed|solved|explained)\b/i,
+  /\bwhat\s+(?:the\s+)?(?:student|learner)\s+needs\s+to\s+know\b/i,
+  /\b(?:introduce|overview of)\s+(?:the\s+)?(?:lesson|topic|concept)\b/i,
 ];
 
 export function removeLeadingQuestionInterpretationScenes(lesson: LessonScript): LessonScript {
@@ -207,6 +224,7 @@ function isQuestionInterpretationScene(scene: LessonScene): boolean {
     scene.why,
     scene.changed,
     scene.remember,
+    scene.narration,
     scene.title,
     scene.goal,
     scene.purpose,
@@ -380,6 +398,46 @@ export function parseLessonSolution(value: unknown, expectedQuestion: string): L
     steps.map((item) => item.id),
     "solution step",
   );
+  const nonTeachingStep = steps.find(isNonTeachingStep);
+  if (nonTeachingStep) {
+    throw new Error(
+      `Solution step ${nonTeachingStep.id} only restates or outlines the request instead of teaching.`,
+    );
+  }
+  const codeExamples: LessonCodeExample[] =
+    value.codeExamples === undefined
+      ? []
+      : Array.isArray(value.codeExamples) && value.codeExamples.length <= 3
+        ? value.codeExamples.map((item, index) => {
+            if (
+              !isRecord(item) ||
+              !hasExactKeys(item, ["language", "code", "execution", "stepRef"]) ||
+              !isBoundedNonEmptyString(item.language) ||
+              typeof item.code !== "string" ||
+              !item.code.trim() ||
+              item.code.length > 4000 ||
+              !isBoundedNonEmptyString(item.execution) ||
+              !isBoundedNonEmptyString(item.stepRef) ||
+              !steps.some((step) => step.id === item.stepRef)
+            ) {
+              throw new Error(
+                `Code example ${index + 1} is invalid or not traceable to a solution step.`,
+              );
+            }
+            return {
+              language: item.language,
+              code: item.code,
+              execution: item.execution,
+              stepRef: item.stepRef,
+            };
+          })
+        : (() => {
+            throw new Error("The solution code examples are invalid.");
+          })();
+  assertUniqueIds(
+    codeExamples.map((example) => example.stepRef),
+    "code example step reference",
+  );
   const referencedCalculations = new Set(steps.flatMap((step) => step.calculationRefs));
   const unreferencedCalculations = calculations.filter(
     (item) => !referencedCalculations.has(item.id),
@@ -429,6 +487,7 @@ export function parseLessonSolution(value: unknown, expectedQuestion: string): L
     approximateValue: value.approximateValue,
     units: value.units,
     steps,
+    codeExamples,
     calculations,
     finalCalculationId: value.finalCalculationId,
     verification: value.verification,
@@ -463,6 +522,11 @@ export function parseLessonPlan(value: unknown, solution: LessonSolution): Lesso
     ) {
       throw new Error(
         `Teaching-plan scene ${index + 1} is invalid or not linked to solution steps.`,
+      );
+    }
+    if (index === 0 && isQuestionInterpretationText(`${item.title} ${item.purpose}`)) {
+      throw new Error(
+        "The first teaching-plan scene must teach the concept, not introduce the request.",
       );
     }
     if ((item.visualType === "none") !== (item.visualPurpose === null)) {
@@ -526,6 +590,8 @@ export function parseLesson(
     throw new Error("The lesson scene count does not match the teaching plan.");
   }
   const solutionStepIds = new Set(solution.steps.map((step) => step.id));
+  const approvedCodeExamples = solution.codeExamples ?? [];
+  const renderedCodeExampleStepRefs = new Set<string>();
 
   const scenes = lesson.scenes.map((scene, index) => {
     const planned = plan?.scenes[index];
@@ -550,6 +616,33 @@ export function parseLesson(
     ) {
       throw new Error(`Lesson scene ${index + 1} does not follow its teaching plan.`);
     }
+    if (scene.codeExample !== undefined) {
+      const codeExample = scene.codeExample;
+      if (!isRecord(codeExample)) {
+        throw new Error(`Lesson scene ${index + 1} has an invalid or unverified code example.`);
+      }
+      const approved = approvedCodeExamples.find(
+        (example) => example.stepRef === codeExample.stepRef,
+      );
+      if (
+        !hasExactKeys(codeExample, ["language", "code", "execution", "stepRef"]) ||
+        !isBoundedNonEmptyString(codeExample.language) ||
+        typeof codeExample.code !== "string" ||
+        !codeExample.code.trim() ||
+        codeExample.code.length > 4000 ||
+        !isBoundedNonEmptyString(codeExample.execution) ||
+        !isBoundedNonEmptyString(codeExample.stepRef) ||
+        !scene.stepRefs.includes(codeExample.stepRef) ||
+        !approved ||
+        codeExample.language !== approved.language ||
+        codeExample.code !== approved.code ||
+        codeExample.execution !== approved.execution ||
+        renderedCodeExampleStepRefs.has(codeExample.stepRef)
+      ) {
+        throw new Error(`Lesson scene ${index + 1} has an invalid or unverified code example.`);
+      }
+      renderedCodeExampleStepRefs.add(codeExample.stepRef);
+    }
     for (const field of ["section", "doing", "why", "changed", "remember"] as const) {
       if (scene[field] !== undefined && typeof scene[field] !== "string") {
         throw new Error(`Lesson scene ${index + 1} has an invalid ${field} field.`);
@@ -562,6 +655,9 @@ export function parseLesson(
       visualPurpose: planned?.visualPurpose ?? scene.visualPurpose,
     } as LessonScene;
   });
+  if (approvedCodeExamples.some((example) => !renderedCodeExampleStepRefs.has(example.stepRef))) {
+    throw new Error("The lesson did not display every verified code example.");
+  }
 
   assertUniqueIds(
     scenes.map((scene) => String(scene.id)),
@@ -751,6 +847,14 @@ function assertUniqueIds(ids: string[], label: string): void {
 
 function isBoundedNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= 1000;
+}
+
+function isNonTeachingStep(step: SolutionStep): boolean {
+  return isQuestionInterpretationText(step.reasoning);
+}
+
+function isQuestionInterpretationText(text: string): boolean {
+  return QUESTION_INTERPRETATION_INTENTS.some((intent) => intent.test(text));
 }
 
 function normalizeQuestion(question: string): string {

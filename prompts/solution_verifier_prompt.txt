@@ -9,6 +9,9 @@ Check each of these separately:
 - formulaSelection: check that the chosen formula/method answers the requested quantity;
 - variableDefinitions: check that variables and symbols are defined and used consistently;
 - intermediateValues: check the givens and intermediate results against the question and relevant conversationContext, and verify that each step's questionPart and reasoning genuinely connect to them. Accept accurate equivalent restatements; do not require a literal substring match.
+- For programming or algorithm questions, check any code/pseudocode examples for syntax, termination, bounds, correctness, and consistency with the execution trace and answer.
+- For conceptual explanations, check that the causal reasoning supports the conclusion and that illustrative examples are clearly examples rather than invented user givens.
+- Reject steps that only restate the request, announce an outline, or repeat a conclusion instead of contributing reasoning.
 - finalAnswer: check the final answer against the reasoning and any exact/approximate value;
 - logicalConsistency: check that the reasoning does not contradict itself;
 - answersQuestion: check that the solution answers every requested part, not merely a related topic.

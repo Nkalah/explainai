@@ -93,6 +93,12 @@ type LessonScene = {
   visualPurpose: string | null;
   caption: string;
   narration: string;
+  codeExample?: {
+    language: string;
+    code: string;
+    execution: string;
+    stepRef: string;
+  };
   section?: string;
   doing?: string;
   why?: string;
@@ -124,6 +130,12 @@ export type Lesson = {
       role: string;
       reasoning: string;
       calculationRefs: string[];
+    }[];
+    codeExamples?: {
+      language: string;
+      code: string;
+      execution: string;
+      stepRef: string;
     }[];
     calculations: {
       id: string;
@@ -2200,6 +2212,23 @@ function LessonPlayerView({
             onTouchStart={onTouchStart}
             onTouchEnd={onTouchEnd}
           />
+
+          {scene.codeExample ? (
+            <section
+              aria-label={`${scene.codeExample.language} code example`}
+              className="mx-3 my-3 rounded-xl border border-slate-700 bg-slate-950/80 p-4 text-slate-100 sm:mx-5"
+            >
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-sky-300">
+                {scene.codeExample.language} example
+              </div>
+              <pre className="overflow-x-auto text-sm leading-relaxed">
+                <code>{scene.codeExample.code}</code>
+              </pre>
+              <p className="mt-3 text-sm leading-relaxed text-slate-300">
+                {scene.codeExample.execution}
+              </p>
+            </section>
+          ) : null}
 
           <div className="lesson-mobile-narration" aria-live="polite" aria-atomic="true">
             <p>{scene.narration}</p>
