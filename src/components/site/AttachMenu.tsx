@@ -11,6 +11,10 @@ export type Attachment = {
   file: File;
 };
 
+type ImageCaptureWithGrabFrame = ImageCapture & {
+  grabFrame: () => Promise<ImageBitmap>;
+};
+
 function kindFromMime(type: string): AttachmentKind {
   if (type.startsWith("image/")) return "image";
   if (type.startsWith("video/")) return "video";
@@ -73,9 +77,13 @@ export function AttachMenu({ onAdd }: AttachMenuProps) {
       stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
       const track = stream.getVideoTracks()[0];
 
-      // ImageCapture is not yet in all TS DOM lib versions.
-      const capture = new ImageCapture(track);
-      const bitmap: ImageBitmap = await capture.grabFrame();
+      // Some DOM library versions omit grabFrame from the ImageCapture type.
+      const capture = new ImageCapture(track) as ImageCaptureWithGrabFrame;
+      if (typeof capture.grabFrame !== "function") {
+        setScreenshotError("This browser can't capture a frame from the selected display.");
+        return;
+      }
+      const bitmap = await capture.grabFrame();
 
       const canvas = document.createElement("canvas");
       canvas.width = bitmap.width;

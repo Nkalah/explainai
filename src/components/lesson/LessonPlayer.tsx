@@ -21,8 +21,13 @@ import {
   Play,
   RotateCcw,
 } from "lucide-react";
-import type { LessonStepExplanationMode, LessonStepExplanationState } from "@/lib/parseLesson";
+import type {
+  FactorialRecursionExample,
+  LessonStepExplanationMode,
+  LessonStepExplanationState,
+} from "@/lib/parseLesson";
 import { isCorrectUnderstandingAnswer, isGroundingRestatement } from "@/lib/parseLesson";
+import { RecursionVisualizer } from "@/components/lesson/RecursionVisualizer";
 
 const math = create(all);
 const StepExplanationMarkdown = lazy(() => import("@/components/chat/ChatMarkdown"));
@@ -93,6 +98,7 @@ type LessonScene = {
   visualPurpose: string | null;
   caption: string;
   narration: string;
+  recursionExample?: FactorialRecursionExample;
   codeExample?: {
     language: string;
     code: string;
@@ -1880,6 +1886,10 @@ function LessonPlayerView({
   }, [reducedMotion, scene?.duration, sceneIndex, updateElapsed]);
 
   useEffect(() => {
+    if (scene?.recursionExample) setIsPlaying(false);
+  }, [scene?.recursionExample, sceneIndex]);
+
+  useEffect(() => {
     if (typeof document === "undefined") return;
     const update = () => setIsFullscreen(document.fullscreenElement === playerRef.current);
     document.addEventListener("fullscreenchange", update);
@@ -1887,7 +1897,7 @@ function LessonPlayerView({
   }, []);
 
   useEffect(() => {
-    if (!isPlaying || !isVisible || reducedMotion) return;
+    if (!isPlaying || !isVisible || reducedMotion || scene?.recursionExample) return;
 
     let frameId = 0;
     let lastTimestamp = performance.now();
@@ -1917,7 +1927,16 @@ function LessonPlayerView({
 
     frameId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frameId);
-  }, [isPlaying, isVisible, reducedMotion, lesson.scenes, sceneIndex, speed, updateElapsed]);
+  }, [
+    isPlaying,
+    isVisible,
+    reducedMotion,
+    lesson.scenes,
+    scene?.recursionExample,
+    sceneIndex,
+    speed,
+    updateElapsed,
+  ]);
 
   useEffect(() => {
     const narration = scene?.narration;
@@ -2017,6 +2036,7 @@ function LessonPlayerView({
         if (document.fullscreenElement === playerRef.current) void document.exitFullscreen();
         return;
       }
+      if (target.closest("[data-recursion-visualizer]")) return;
       if (target.isContentEditable || target.matches("input, textarea, select, [role='slider']"))
         return;
       if (event.code === "Space" && target.matches("button, a, summary")) return;
@@ -2202,16 +2222,23 @@ function LessonPlayerView({
               ) : null}
             </div>
           </section>
-          <MemoizedLessonBoard
-            scene={scene}
-            previousScene={lesson.scenes[sceneIndex - 1]}
-            elapsed={renderElapsed}
-            reducedMotion={reducedMotion}
-            isVisible={isVisible}
-            onStageClick={onStageClick}
-            onTouchStart={onTouchStart}
-            onTouchEnd={onTouchEnd}
-          />
+          {scene.recursionExample ? (
+            <RecursionVisualizer
+              key={`${lesson.solution.question}-${scene.id}-${scene.recursionExample.input}`}
+              initialInput={scene.recursionExample.input}
+            />
+          ) : (
+            <MemoizedLessonBoard
+              scene={scene}
+              previousScene={lesson.scenes[sceneIndex - 1]}
+              elapsed={renderElapsed}
+              reducedMotion={reducedMotion}
+              isVisible={isVisible}
+              onStageClick={onStageClick}
+              onTouchStart={onTouchStart}
+              onTouchEnd={onTouchEnd}
+            />
+          )}
 
           {scene.codeExample ? (
             <section
@@ -2391,20 +2418,22 @@ function LessonPlayerView({
               >
                 <ChevronLeft aria-hidden="true" size={22} />
               </button>
-              <button
-                type="button"
-                aria-label={isPlaying ? "Pause lesson" : "Play lesson"}
-                data-shortcut="Space"
-                aria-pressed={isPlaying}
-                onClick={togglePlayback}
-                className="lesson-play-button"
-              >
-                {isPlaying ? (
-                  <Pause aria-hidden="true" size={20} />
-                ) : (
-                  <Play aria-hidden="true" size={20} />
-                )}
-              </button>
+              {!scene.recursionExample ? (
+                <button
+                  type="button"
+                  aria-label={isPlaying ? "Pause lesson" : "Play lesson"}
+                  data-shortcut="Space"
+                  aria-pressed={isPlaying}
+                  onClick={togglePlayback}
+                  className="lesson-play-button"
+                >
+                  {isPlaying ? (
+                    <Pause aria-hidden="true" size={20} />
+                  ) : (
+                    <Play aria-hidden="true" size={20} />
+                  )}
+                </button>
+              ) : null}
               <button
                 type="button"
                 aria-label="Next scene"
@@ -2414,14 +2443,16 @@ function LessonPlayerView({
               >
                 <ChevronRight aria-hidden="true" size={22} />
               </button>
-              <button
-                type="button"
-                aria-label="Restart current scene"
-                data-shortcut="R"
-                onClick={restartScene}
-              >
-                <RotateCcw aria-hidden="true" size={20} />
-              </button>
+              {!scene.recursionExample ? (
+                <button
+                  type="button"
+                  aria-label="Restart current scene"
+                  data-shortcut="R"
+                  onClick={restartScene}
+                >
+                  <RotateCcw aria-hidden="true" size={20} />
+                </button>
+              ) : null}
               <div className="lesson-desktop-speed" aria-label="Playback speed">
                 {[0.5, 1, 1.5, 2].map((speedValue) => (
                   <button

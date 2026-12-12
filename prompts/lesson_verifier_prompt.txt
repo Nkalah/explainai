@@ -5,6 +5,7 @@ Check whether:
 - Its narration and captions teach the approved solution accurately, without unsupported claims or contradictions.
 - Every approved solution step is meaningfully explained by scenes that reference it; references alone are not enough.
 - Visual actions, equations, labels, and displayed values faithfully represent the approved reasoning and do not introduce unsupported or incorrect values.
+- If a scene includes recursionExample, confirm its input matches the verified factorial execution, its stepRef matches the scene's codeExample, and the visualization's base case, call order, and return calculations agree with the code.
 - The scenes follow their planned purposes and the practice question/answer are consistent with the taught concept.
 - The lesson starts with an actual explanation rather than a restatement of the request or an outline of the lesson.
 - Each scene adds a distinct piece of understanding; do not pass lessons whose captions, narration, guidance fields, or conclusion merely repeat earlier content.

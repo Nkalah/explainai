@@ -90,6 +90,12 @@ export interface LessonPlan {
   scenes: LessonPlanScene[];
 }
 
+export interface FactorialRecursionExample {
+  algorithm: "factorial";
+  input: number;
+  stepRef: string;
+}
+
 export interface LessonScene {
   id: number;
   planSceneId: string;
@@ -98,6 +104,7 @@ export interface LessonScene {
   caption: string;
   narration: string;
   codeExample?: LessonCodeExample;
+  recursionExample?: FactorialRecursionExample;
   section?: string;
   doing?: string;
   why?: string;
@@ -592,6 +599,7 @@ export function parseLesson(
   const solutionStepIds = new Set(solution.steps.map((step) => step.id));
   const approvedCodeExamples = solution.codeExamples ?? [];
   const renderedCodeExampleStepRefs = new Set<string>();
+  const recursionExampleStepRefs = new Set<string>();
 
   const scenes = lesson.scenes.map((scene, index) => {
     const planned = plan?.scenes[index];
@@ -642,6 +650,35 @@ export function parseLesson(
         throw new Error(`Lesson scene ${index + 1} has an invalid or unverified code example.`);
       }
       renderedCodeExampleStepRefs.add(codeExample.stepRef);
+    }
+    if (scene.recursionExample !== undefined) {
+      const recursionExample = scene.recursionExample;
+      const codeExample = scene.codeExample;
+      if (
+        !isRecord(recursionExample) ||
+        !hasExactKeys(recursionExample, ["algorithm", "input", "stepRef"]) ||
+        recursionExample.algorithm !== "factorial" ||
+        typeof recursionExample.input !== "number" ||
+        !Number.isInteger(recursionExample.input) ||
+        recursionExample.input < 1 ||
+        recursionExample.input > 8 ||
+        !isBoundedNonEmptyString(recursionExample.stepRef) ||
+        !scene.stepRefs.includes(recursionExample.stepRef) ||
+        !isRecord(codeExample) ||
+        codeExample.stepRef !== recursionExample.stepRef ||
+        typeof codeExample.code !== "string" ||
+        (codeExample.code.match(/\bfactorial\s*\(/gi) ?? []).length < 2 ||
+        typeof codeExample.execution !== "string" ||
+        !new RegExp(String.raw`\bfactorial\s*\(\s*${recursionExample.input}\s*\)`, "i").test(
+          codeExample.execution,
+        ) ||
+        recursionExampleStepRefs.has(recursionExample.stepRef)
+      ) {
+        throw new Error(
+          `Lesson scene ${index + 1} has an invalid or unverified factorial recursion example.`,
+        );
+      }
+      recursionExampleStepRefs.add(recursionExample.stepRef);
     }
     for (const field of ["section", "doing", "why", "changed", "remember"] as const) {
       if (scene[field] !== undefined && typeof scene[field] !== "string") {

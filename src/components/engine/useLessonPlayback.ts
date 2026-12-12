@@ -139,6 +139,49 @@ export function useLessonPlayback(lesson: EngineLesson): LessonPlayback {
     return scenes.reduce((sum, s) => sum + s.duration, 0);
   }, [scenes]);
 
+  const goToStep = useCallback(
+    (target: number) => {
+      const clamped = Math.max(0, Math.min(scenes.length - 1, target));
+      setAwaitingUser(false);
+      setFinished(false);
+      setIndex(clamped);
+      setTotalElapsedTime(scenes.slice(0, clamped).reduce((s, sc) => s + sc.duration, 0));
+      setElapsedTime(0);
+    },
+    [scenes],
+  );
+
+  const seekToTime = useCallback(
+    (totalSeconds: number) => {
+      clearTimers();
+      setAwaitingUser(false);
+      setFinished(false);
+
+      const totalDuration = computeTotalDuration();
+      const clamped = Math.max(0, Math.min(totalSeconds, totalDuration));
+
+      let accumulated = 0;
+      let targetIndex = 0;
+      for (let i = 0; i < scenes.length; i++) {
+        if (clamped < accumulated + scenes[i].duration) {
+          targetIndex = i;
+          break;
+        }
+        accumulated += scenes[i].duration;
+        targetIndex = i;
+      }
+
+      setIndex(targetIndex);
+      setTotalElapsedTime(accumulated);
+      setElapsedTime(Math.max(0, clamped - accumulated));
+      setSceneStartTime(accumulated);
+      sceneStartTimestampRef.current = Date.now() - (clamped - accumulated) * 1000;
+      setIsPlaying(true);
+      setRestartTick((t) => t + 1);
+    },
+    [clearTimers, scenes, computeTotalDuration],
+  );
+
   const goNext = useCallback(() => {
     setAwaitingUser(false);
     if (index >= scenes.length - 1) {
@@ -160,18 +203,6 @@ export function useLessonPlayback(lesson: EngineLesson): LessonPlayback {
     setFinished(false);
     goToStep(index - 1);
   }, [goToStep, index]);
-
-  const goToStep = useCallback(
-    (target: number) => {
-      const clamped = Math.max(0, Math.min(scenes.length - 1, target));
-      setAwaitingUser(false);
-      setFinished(false);
-      setIndex(clamped);
-      setTotalElapsedTime(scenes.slice(0, clamped).reduce((s, sc) => s + sc.duration, 0));
-      setElapsedTime(0);
-    },
-    [scenes],
-  );
 
   const restart = useCallback(() => {
     clearTimers();
@@ -207,37 +238,6 @@ export function useLessonPlayback(lesson: EngineLesson): LessonPlayback {
     const currentTime = totalElapsedTime + elapsedTime;
     seekToTime(currentTime + 10);
   }, [elapsedTime, seekToTime, totalElapsedTime]);
-
-  const seekToTime = useCallback(
-    (totalSeconds: number) => {
-      clearTimers();
-      setAwaitingUser(false);
-      setFinished(false);
-
-      const totalDuration = computeTotalDuration();
-      const clamped = Math.max(0, Math.min(totalSeconds, totalDuration));
-
-      let accumulated = 0;
-      let targetIndex = 0;
-      for (let i = 0; i < scenes.length; i++) {
-        if (clamped < accumulated + scenes[i].duration) {
-          targetIndex = i;
-          break;
-        }
-        accumulated += scenes[i].duration;
-        targetIndex = i;
-      }
-
-      setIndex(targetIndex);
-      setTotalElapsedTime(accumulated);
-      setElapsedTime(Math.max(0, clamped - accumulated));
-      setSceneStartTime(accumulated);
-      sceneStartTimestampRef.current = Date.now() - (clamped - accumulated) * 1000;
-      setIsPlaying(true);
-      setRestartTick((t) => t + 1);
-    },
-    [clearTimers, scenes, computeTotalDuration],
-  );
 
   const play = useCallback(() => setIsPlaying(true), []);
   const pause = useCallback(() => setIsPlaying(false), []);

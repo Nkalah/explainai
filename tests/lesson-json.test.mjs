@@ -250,6 +250,40 @@ test("verified code examples are preserved and must be displayed by their refere
   );
 });
 
+test("factorial recursion examples must match their verified code and execution", async () => {
+  const raw = await readFile(
+    new URL("../src/fixtures/parabola-lesson.json", import.meta.url),
+    "utf8",
+  );
+  const lesson = structuredClone(JSON.parse(raw));
+  const stepRef = lesson.solution.steps[0].id;
+  const codeExample = {
+    language: "C++",
+    code: "int factorial(int n) { if (n <= 1) return 1; return n * factorial(n - 1); }",
+    execution: "Calling factorial(4) returns 24.",
+    stepRef,
+  };
+  lesson.solution.codeExamples = [codeExample];
+  lesson.scenes[0].stepRefs = [stepRef];
+  lesson.scenes[0].codeExample = codeExample;
+  lesson.scenes[0].recursionExample = { algorithm: "factorial", input: 4, stepRef };
+
+  const parsed = parseLesson(JSON.stringify(lesson), lesson.solution.question);
+  assert.deepEqual(parsed.scenes[0].recursionExample, lesson.scenes[0].recursionExample);
+
+  lesson.scenes[0].recursionExample.input = 9;
+  assert.throws(
+    () => parseLesson(JSON.stringify(lesson), lesson.solution.question),
+    /invalid or unverified factorial recursion example/,
+  );
+
+  lesson.scenes[0].recursionExample.input = 3;
+  assert.throws(
+    () => parseLesson(JSON.stringify(lesson), lesson.solution.question),
+    /invalid or unverified factorial recursion example/,
+  );
+});
+
 test("grounding fields that repeat the question are detected without hiding new facts", () => {
   const question = "How does recursion work?";
 
