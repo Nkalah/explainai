@@ -6,7 +6,16 @@ import {
   type ChatMessageInput,
   type ChatReplyResult,
 } from "@/lib/generateChatReply";
-import { GroqRateLimitError } from "@/lib/groqRateLimitError";
+import {
+  formatRateLimitMessage,
+  getCooldownRemainingSeconds,
+  GroqRateLimitError,
+} from "@/lib/groqRateLimitError";
+import {
+  applyLessonFailureToTurn,
+  applyLessonSuccessToTurn,
+  createLessonFailureFields,
+} from "@/lib/lessonGenerationState";
 import {
   parseLesson,
   type LessonScript,
@@ -28,6 +37,7 @@ export type ChatTurn = {
   loadingLesson: boolean;
   lessonError: string | null;
   lessonErrorKind: "invalid" | "rate-limit" | "offline" | "timeout" | "server" | null;
+  lessonRetryAt: number | null;
   stepFollowUps: Record<
     string,
     Partial<Record<LessonStepExplanationMode, LessonStepExplanationState>>
@@ -41,44 +51,10 @@ function makeId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function lessonFailureKind(error: unknown): ChatTurn["lessonErrorKind"] {
-  if (error instanceof GroqRateLimitError) return "rate-limit";
-  if (error instanceof Error && /rate.?limit|429|too many requests|busy/i.test(error.message))
-    return "rate-limit";
-  if (typeof navigator !== "undefined" && !navigator.onLine) return "offline";
-  if (error instanceof DOMException && error.name === "AbortError") return "timeout";
-  if (error instanceof Error && /timed?\s*out|timeout/i.test(error.message)) return "timeout";
-  if (error instanceof Error && /GROQ_API_KEY|authentication failed/i.test(error.message))
-    return "server";
-  if (error instanceof Error && /network|fetch failed|connection/i.test(error.message))
-    return "offline";
-  if (
-    error instanceof Error &&
-    /invalid|JSON|format|analysis|verified answer|exact question/i.test(error.message)
-  )
-    return "invalid";
-  if (error instanceof TypeError) return "offline";
-  return "server";
-}
-
-function lessonFailureMessage(error: unknown): string {
-  switch (lessonFailureKind(error)) {
-    case "rate-limit":
-      return "The lesson service is busy right now.";
-    case "offline":
-      return "Your connection dropped before the lesson finished.";
-    case "timeout":
-      return "The lesson took too long to prepare.";
-    case "invalid":
-      return "Couldn't generate this lesson, please try again.";
-    default:
-      return "Couldn't generate this lesson, please try again.";
-  }
-}
-
 function answerFailureMessage(error: unknown): string {
-  if (error instanceof GroqRateLimitError)
-    return "The service is busy right now. Please try again shortly.";
+  if (error instanceof GroqRateLimitError) return formatRateLimitMessage(error.retryAfterSeconds);
+  if (error instanceof Error && /rate.?limit|429|too many requests/i.test(error.message))
+    return formatRateLimitMessage();
   if (error instanceof Error && /GROQ_API_KEY/i.test(error.message))
     return "The AI service is not configured. GROQ_API_KEY is missing on the server.";
   if (error instanceof Error && /Groq authentication failed/i.test(error.message))
@@ -315,6 +291,7 @@ export function useChat(options: UseChatOptions = {}) {
   const hasSentInitial = useRef(false);
   const lessonRequestsInFlight = useRef(new Set<string>());
   const completedLessonRequests = useRef(new Set<string>());
+  const rateLimitUntilRef = useRef<number | null>(null);
 
   const addAttachments = useCallback((next: Attachment[]) => {
     setAttachments((prev) => [...prev, ...next]);
@@ -342,9 +319,20 @@ export function useChat(options: UseChatOptions = {}) {
     });
   }, []);
 
-  const updateTurn = useCallback((id: string, patch: Partial<ChatTurn>) => {
-    setTurns((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
-  }, []);
+  const updateTurn = useCallback(
+    (id: string, patch: Partial<ChatTurn> | ((turn: ChatTurn) => ChatTurn)) => {
+      setTurns((prev) =>
+        prev.map((turn) =>
+          turn.id === id
+            ? typeof patch === "function"
+              ? patch(turn)
+              : { ...turn, ...patch }
+            : turn,
+        ),
+      );
+    },
+    [],
+  );
 
   const parseLessonFromAnswer = useCallback(
     (answerText: string, expectedQuestion: string): LessonScript | null => {
@@ -366,8 +354,25 @@ export function useChat(options: UseChatOptions = {}) {
     ) => {
       if (lessonRequestsInFlight.current.has(turnId) || completedLessonRequests.current.has(turnId))
         return;
+      const cooldownUntil = rateLimitUntilRef.current;
+      const cooldownSeconds = getCooldownRemainingSeconds(cooldownUntil);
+      if (cooldownSeconds > 0 && cooldownUntil !== null) {
+        updateTurn(turnId, {
+          loadingLesson: false,
+          lessonError: formatRateLimitMessage(cooldownSeconds, "Lesson generation"),
+          lessonErrorKind: "rate-limit",
+          lessonRetryAt: cooldownUntil,
+        });
+        return;
+      }
+      rateLimitUntilRef.current = null;
       lessonRequestsInFlight.current.add(turnId);
-      updateTurn(turnId, { loadingLesson: true, lessonError: null, lessonErrorKind: null });
+      updateTurn(turnId, {
+        loadingLesson: true,
+        lessonError: null,
+        lessonErrorKind: null,
+        lessonRetryAt: null,
+      });
 
       try {
         const result = await generateAnswer(question, referenceAnswer, conversationContext);
@@ -377,9 +382,13 @@ export function useChat(options: UseChatOptions = {}) {
             loadingLesson: false,
             lessonError: null,
             lessonErrorKind: null,
+            lessonRetryAt: null,
           });
           completedLessonRequests.current.add(turnId);
           return;
+        }
+        if (result.errorCode === "rate_limit") {
+          throw new GroqRateLimitError({ retryAfterSeconds: result.retryAfterSeconds });
         }
         if (result.error) {
           console.error("Lesson generation API failed:", result.error);
@@ -389,23 +398,22 @@ export function useChat(options: UseChatOptions = {}) {
         if (!parsedLesson) throw new Error("The lesson response was invalid.");
         const lesson = ensureWeekdayVisuals(parsedLesson, question);
 
-        updateTurn(turnId, {
-          lesson,
-          loadingLesson: false,
-          lessonError: null,
-          lessonErrorKind: null,
-        });
+        updateTurn(turnId, (turn) => applyLessonSuccessToTurn(turn, lesson));
         setHasNetworkFailure(false);
         completedLessonRequests.current.add(turnId);
       } catch (error) {
         console.error(error);
         if (isNetworkFailure(error)) setHasNetworkFailure(true);
-        updateTurn(turnId, {
-          lesson: null,
-          loadingLesson: false,
-          lessonError: lessonFailureMessage(error),
-          lessonErrorKind: lessonFailureKind(error),
-        });
+        const fields = createLessonFailureFields(
+          error,
+          rateLimitUntilRef.current,
+          Date.now(),
+          typeof navigator === "undefined" || navigator.onLine,
+        );
+        if (fields.lessonErrorKind === "rate-limit") {
+          rateLimitUntilRef.current = fields.lessonRetryAt;
+        }
+        updateTurn(turnId, (turn) => applyLessonFailureToTurn(turn, fields));
       } finally {
         lessonRequestsInFlight.current.delete(turnId);
       }
@@ -445,6 +453,7 @@ export function useChat(options: UseChatOptions = {}) {
         loadingLesson: false,
         lessonError: null,
         lessonErrorKind: null,
+        lessonRetryAt: null,
         stepFollowUps: {},
       };
 
@@ -475,6 +484,7 @@ export function useChat(options: UseChatOptions = {}) {
           loadingLesson: shouldBuildLesson,
           lessonError: null,
           lessonErrorKind: null,
+          lessonRetryAt: null,
         });
         setHasNetworkFailure(false);
         if (shouldBuildLesson) {
@@ -535,6 +545,7 @@ export function useChat(options: UseChatOptions = {}) {
           loadingAnswer: false,
           lessonError: null,
           lessonErrorKind: null,
+          lessonRetryAt: null,
         });
         setHasNetworkFailure(false);
         if (shouldBuildLesson) {
@@ -575,7 +586,12 @@ export function useChat(options: UseChatOptions = {}) {
 
   const explainInText = useCallback(
     (turnId: string, topic: string) => {
-      updateTurn(turnId, { error: null, lessonError: null, lessonErrorKind: null });
+      updateTurn(turnId, {
+        error: null,
+        lessonError: null,
+        lessonErrorKind: null,
+        lessonRetryAt: null,
+      });
       void ask(`Explain ${topic} in text only, without creating a visual lesson.`);
     },
     [ask, updateTurn],

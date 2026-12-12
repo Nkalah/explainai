@@ -5,7 +5,7 @@ import verifierPrompt from "../../prompts/solution_verifier_prompt.txt?raw";
 import lessonPlanPrompt from "../../prompts/lesson_plan_prompt.txt?raw";
 import lessonVerifierPrompt from "../../prompts/lesson_verifier_prompt.txt?raw";
 import { callGroqJson, GroqJsonValidationError } from "./groqClient";
-import { GroqRateLimitError } from "./groqRateLimitError";
+import { formatRateLimitMessage, GroqRateLimitError } from "./groqRateLimitError";
 import {
   parseLesson,
   parseLessonPlan,
@@ -20,6 +20,8 @@ export type AnswerResult = {
   answer: string;
   sources: { title: string; url: string }[];
   error?: string;
+  errorCode?: "rate_limit";
+  retryAfterSeconds?: number;
   fallbackToText?: boolean;
 };
 
@@ -438,6 +440,19 @@ const generateAnswerServerFn = createServerFn({ method: "POST" })
           error.message,
         );
         return { answer: "", sources: [], fallbackToText: true };
+      }
+      if (error instanceof GroqRateLimitError) {
+        console.warn("[lesson-generation] Provider rate limit", {
+          providerStatus: 429,
+          retryAfterSeconds: error.retryAfterSeconds,
+        });
+        return {
+          answer: "",
+          sources: [],
+          error: formatRateLimitMessage(error.retryAfterSeconds, "Lesson generation"),
+          errorCode: "rate_limit",
+          retryAfterSeconds: error.retryAfterSeconds,
+        };
       }
       const message =
         error instanceof Error ? error.message : "An unexpected lesson generation error occurred.";

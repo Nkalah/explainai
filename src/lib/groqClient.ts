@@ -3,6 +3,7 @@ import { GroqRateLimitError } from "./groqRateLimitError";
 const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 const MAX_RETRIES = 3;
 const BASE_DELAY_MS = 1000;
+const MAX_AUTOMATIC_RETRY_WAIT_MS = 30000;
 
 export type GroqMessage = {
   role: "system" | "user" | "assistant";
@@ -26,9 +27,7 @@ export type GroqJsonRequestOptions = {
 
 export class GroqConfigurationError extends Error {
   constructor() {
-    super(
-      "GROQ_API_KEY is not configured. Set it in the server-side environment or .env file.",
-    );
+    super("GROQ_API_KEY is not configured. Set it in the server-side environment or .env file.");
     this.name = "GroqConfigurationError";
   }
 }
@@ -40,25 +39,117 @@ export class GroqJsonValidationError extends Error {
   }
 }
 
-function extractRetryAfterMs(headers: Headers, errorBody: string): number {
-  const headerValue = headers.get("retry-after");
-  if (headerValue) {
-    const parsed = Number(headerValue);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return Math.ceil(parsed) * 1000;
+function parseRetryDurationSeconds(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 && Number.isSafeInteger(Math.ceil(value))
+      ? value
+      : undefined;
+  }
+  if (typeof value !== "string") return undefined;
+
+  const text = value.trim();
+  if (!text) return undefined;
+  const numeric = Number(text);
+  if (Number.isFinite(numeric) && numeric > 0 && Number.isSafeInteger(Math.ceil(numeric))) {
+    return numeric;
+  }
+
+  const unitPattern =
+    /(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)/gi;
+  const parts = [...text.matchAll(unitPattern)];
+  if (parts.length === 0 || text.replace(unitPattern, "").replace(/[\s,]+/g, "")) {
+    return undefined;
+  }
+
+  const unitSeconds = (unit: string) => {
+    const normalized = unit.toLowerCase();
+    if (normalized === "h" || normalized.startsWith("hour") || normalized.startsWith("hr")) {
+      return 3600;
     }
+    if (normalized === "m" || normalized.startsWith("minute") || normalized.startsWith("min")) {
+      return 60;
+    }
+    if (normalized === "ms" || normalized.startsWith("millisecond")) return 0.001;
+    return 1;
+  };
+  const seconds = parts.reduce((total, part) => total + Number(part[1]) * unitSeconds(part[2]), 0);
+  return Number.isFinite(seconds) && seconds > 0 && Number.isSafeInteger(Math.ceil(seconds))
+    ? seconds
+    : undefined;
+}
+
+function retryAfterDateSeconds(value: string, now: number): number | undefined {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return undefined;
+  const seconds = Math.ceil((timestamp - now) / 1000);
+  return seconds > 0 ? seconds : undefined;
+}
+
+function bodyRetryAfterSeconds(errorBody: string): number | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(errorBody);
+  } catch {
+    parsed = null;
   }
 
-  const match = errorBody.match(/try again in ([\d.]+)(m|s|h)/i);
-  if (match) {
-    const amount = parseFloat(match[1]);
-    const unit = match[2].toLowerCase();
-    if (unit === "h") return Math.ceil(amount * 60 * 1000);
-    if (unit === "m") return Math.ceil(amount * 60 * 1000);
-    return Math.ceil(amount * 1000);
+  if (isRecord(parsed)) {
+    const error = isRecord(parsed.error) ? parsed.error : null;
+    const metadata = error && isRecord(error.metadata) ? error.metadata : null;
+    const candidates = [
+      parsed.retry_after,
+      parsed.retryAfter,
+      error?.retry_after,
+      error?.retryAfter,
+      metadata?.retry_after,
+      metadata?.retry_after_seconds,
+      metadata?.retryAfterSeconds,
+    ];
+    for (const candidate of candidates) {
+      const duration = parseRetryDurationSeconds(candidate);
+      if (duration !== undefined) return duration;
+    }
+
+    const message = error && typeof error.message === "string" ? error.message : "";
+    const retryPhrase = message.match(
+      /(?:try again|retry)[\s\S]{0,60}?\bin\s+((?:\d+(?:\.\d+)?\s*(?:milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\s*)+)/i,
+    );
+    if (retryPhrase) return parseRetryDurationSeconds(retryPhrase[1]);
   }
 
-  return 0;
+  const retryPhrase = errorBody.match(
+    /(?:try again|retry)[\s\S]{0,60}?\bin\s+((?:\d+(?:\.\d+)?\s*(?:milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\s*)+)/i,
+  );
+  return retryPhrase ? parseRetryDurationSeconds(retryPhrase[1]) : undefined;
+}
+
+export function extractRetryAfterSeconds(
+  headers: Headers,
+  errorBody: string,
+  now = Date.now(),
+): number | undefined {
+  const retryAfter = headers.get("retry-after");
+  if (retryAfter) {
+    const seconds = parseRetryDurationSeconds(retryAfter) ?? retryAfterDateSeconds(retryAfter, now);
+    if (seconds !== undefined) return seconds;
+  }
+
+  const metadataDuration = bodyRetryAfterSeconds(errorBody);
+  if (metadataDuration !== undefined) return metadataDuration;
+
+  const resetDurations = [
+    headers.get("x-ratelimit-reset-requests"),
+    headers.get("x-ratelimit-reset-tokens"),
+  ]
+    .map((value) => parseRetryDurationSeconds(value))
+    .filter((value): value is number => value !== undefined);
+  if (resetDurations.length > 0) return Math.max(...resetDurations);
+
+  return undefined;
+}
+
+function automaticRetryDelayMs(retryNumber: number): number {
+  return Math.min(BASE_DELAY_MS * 2 ** Math.max(0, retryNumber - 1), MAX_AUTOMATIC_RETRY_WAIT_MS);
 }
 
 export async function callGroqJson(
@@ -121,14 +212,22 @@ async function callGroq(
 
   if (response.status === 429) {
     const errorBody = await response.text();
-    const retryAfterMs = extractRetryAfterMs(response.headers, errorBody);
+    const retryAfterSeconds = extractRetryAfterSeconds(response.headers, errorBody);
+    const retryAfterMs = retryAfterSeconds === undefined ? 0 : retryAfterSeconds * 1000;
     const nextRetry = options.retryCount + 1;
 
+    if (
+      retryAfterMs >= MAX_AUTOMATIC_RETRY_WAIT_MS ||
+      retryAfterMs + 500 > MAX_AUTOMATIC_RETRY_WAIT_MS
+    ) {
+      throw new GroqRateLimitError({
+        retryAfterSeconds,
+        technicalCause: { status: response.status, body: errorBody },
+      });
+    }
+
     if (nextRetry <= MAX_RETRIES) {
-      const delay =
-        retryAfterMs > 0
-          ? Math.min(retryAfterMs + 500, 30000)
-          : Math.min(BASE_DELAY_MS * Math.pow(2, options.retryCount - 1), 30000);
+      const delay = retryAfterMs > 0 ? retryAfterMs + 500 : automaticRetryDelayMs(nextRetry);
 
       console.error(
         `Groq rate limited (attempt ${nextRetry}/${MAX_RETRIES}). Retrying in ${delay}ms...`,
@@ -137,11 +236,10 @@ async function callGroq(
       return callGroq(messages, { ...options, retryCount: nextRetry });
     }
 
-    const friendlyText =
-      retryAfterMs > 0
-        ? `I'm getting a lot of questions right now — please try again in about ${Math.ceil(retryAfterMs / 1000)} seconds.`
-        : "I'm getting a lot of questions right now — please try again in a few minutes.";
-    throw new GroqRateLimitError(friendlyText);
+    throw new GroqRateLimitError({
+      retryAfterSeconds: retryAfterSeconds ?? Math.ceil(automaticRetryDelayMs(nextRetry) / 1000),
+      technicalCause: { status: response.status, body: errorBody },
+    });
   }
 
   if (!response.ok) {
@@ -195,9 +293,7 @@ async function callGroq(
     throw new Error("Groq returned an unexpected API response.");
   }
   const choice = Array.isArray(json.choices) ? json.choices[0] : null;
-  const choiceMessage = isRecord(choice) && isRecord(choice.message)
-    ? choice.message
-    : null;
+  const choiceMessage = isRecord(choice) && isRecord(choice.message) ? choice.message : null;
   const usage = isRecord(json.usage)
     ? {
         prompt_tokens: typeof json.usage.prompt_tokens === "number" ? json.usage.prompt_tokens : 0,
@@ -207,8 +303,7 @@ async function callGroq(
       }
     : undefined;
 
-  const raw =
-    typeof choiceMessage?.content === "string" ? choiceMessage.content : undefined;
+  const raw = typeof choiceMessage?.content === "string" ? choiceMessage.content : undefined;
 
   if (!raw) {
     return { data: null, usage };

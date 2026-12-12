@@ -1,8 +1,13 @@
 import { type ChatReplyResult } from "@/lib/generateChatReply";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { AttachmentChips } from "@/components/site/AttachMenu";
 import type { ChatTurn } from "@/hooks/useChat";
 import type { LessonStepExplanationMode } from "@/lib/parseLesson";
+import {
+  formatRateLimitMessage,
+  getCooldownRemainingSeconds,
+  isCooldownActive,
+} from "@/lib/groqRateLimitError";
 
 const MarkdownAnswer = lazy(() => import("./ChatMarkdown"));
 const LessonPlayer = lazy(() =>
@@ -73,9 +78,10 @@ export function ChatMessage({
               stepFollowUps={turn.stepFollowUps}
               loadingLesson={turn.loadingLesson}
               lessonError={turn.lessonError}
+              lessonErrorKind={turn.lessonErrorKind}
+              lessonRetryAt={turn.lessonRetryAt}
               fallbackTopic={turn.question}
               onExplainVisually={onExplainVisually}
-              onExplainInText={onExplainInText}
               onRetry={onRetry}
               onAskFollowUp={onAskFollowUp}
               onSuggestedTopic={onSuggestedTopic}
@@ -94,9 +100,10 @@ function AnswerBlock({
   stepFollowUps,
   loadingLesson,
   lessonError,
+  lessonErrorKind,
+  lessonRetryAt,
   fallbackTopic,
   onExplainVisually,
-  onExplainInText,
   onRetry,
   onAskFollowUp,
   onSuggestedTopic,
@@ -107,9 +114,10 @@ function AnswerBlock({
   stepFollowUps: ChatTurn["stepFollowUps"];
   loadingLesson: boolean;
   lessonError: string | null;
+  lessonErrorKind: ChatTurn["lessonErrorKind"];
+  lessonRetryAt: number | null;
   fallbackTopic: string;
   onExplainVisually: (topic: string) => void;
-  onExplainInText: (topic: string) => void;
   onRetry: () => void;
   onAskFollowUp: () => void;
   onSuggestedTopic: (topic: string) => void;
@@ -133,11 +141,11 @@ function AnswerBlock({
       {loadingLesson ? <LessonSkeleton /> : null}
 
       {lessonError ? (
-        <FailureCard
-          title="Your lesson didn't come together"
+        <LessonFailureCard
           cause={lessonError}
+          errorKind={lessonErrorKind}
+          retryAt={lessonRetryAt}
           onRetry={() => onExplainVisually(visualTopic)}
-          onTextInstead={() => onExplainInText(visualTopic)}
           disabled={loadingLesson}
         />
       ) : null}
@@ -166,15 +174,17 @@ function FailureCard({
   onRetry,
   onTextInstead,
   disabled = false,
+  role = "alert",
 }: {
   title: string;
   cause: string;
   onRetry: () => void;
-  onTextInstead: () => void;
+  onTextInstead?: () => void;
   disabled?: boolean;
+  role?: "alert" | "status";
 }) {
   return (
-    <section className="state-card mt-3" role="alert">
+    <section className="state-card mt-3" role={role}>
       <h2>{title}</h2>
       <p>{cause}</p>
       <div className="state-card-actions">
@@ -186,16 +196,70 @@ function FailureCard({
         >
           Retry
         </button>
-        <button
-          type="button"
-          className="ds-btn ds-btn--secondary"
-          onClick={onTextInstead}
-          disabled={disabled}
-        >
-          Explain in text instead
-        </button>
+        {onTextInstead ? (
+          <button
+            type="button"
+            className="ds-btn ds-btn--secondary"
+            onClick={onTextInstead}
+            disabled={disabled}
+          >
+            Explain in text instead
+          </button>
+        ) : null}
       </div>
     </section>
+  );
+}
+
+function LessonFailureCard({
+  cause,
+  errorKind,
+  retryAt,
+  onRetry,
+  disabled,
+}: {
+  cause: string;
+  errorKind: ChatTurn["lessonErrorKind"];
+  retryAt: number | null;
+  onRetry: () => void;
+  disabled: boolean;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  const remainingSeconds = getCooldownRemainingSeconds(retryAt, now);
+  const cooldownActive = isCooldownActive(retryAt, now);
+
+  useEffect(() => {
+    if (errorKind !== "rate-limit" || retryAt === null || remainingSeconds <= 0) return;
+    const remainingMs = retryAt - Date.now();
+    const delay =
+      remainingSeconds > 60
+        ? Math.min(60000, remainingMs % 60000 || 60000)
+        : Math.min(1000, remainingMs);
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, delay));
+    return () => window.clearTimeout(timer);
+  }, [errorKind, remainingSeconds, retryAt]);
+
+  const rateLimited = errorKind === "rate-limit";
+  const message = rateLimited
+    ? retryAt === null
+      ? formatRateLimitMessage(undefined, "Lesson generation")
+      : remainingSeconds > 0
+        ? formatRateLimitMessage(remainingSeconds, "Lesson generation")
+        : "Lesson generation was rate-limited. You can try again now."
+    : cause;
+
+  return (
+    <FailureCard
+      title={
+        rateLimited
+          ? "Lesson generation is temporarily busy"
+          : "Your text explanation is ready, but the lesson couldn't be generated"
+      }
+      cause={message}
+      onRetry={onRetry}
+      disabled={disabled || (rateLimited && cooldownActive)}
+      role="status"
+    />
   );
 }
 
